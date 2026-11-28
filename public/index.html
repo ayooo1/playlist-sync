@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playlist Sync</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #fff; --ink: #1c1b19; --muted: #6d6a63; --line: #e3e0d9;
+    --accent: #1f6f54; --accent-ink: #fff; --warn: #9a5b00; --bad: #a3271f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161614; --card: #201f1c; --ink: #edeae3; --muted: #9c988e; --line: #34322d;
+            --accent: #4fb38f; --accent-ink: #0d1f18; --warn: #e0a54a; --bad: #ef8177; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 80px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 0; }
+  button, .btn { font: inherit; border: 1px solid var(--line); background: transparent; color: var(--ink);
+           padding: 7px 14px; border-radius: 8px; cursor: pointer; text-decoration: none; display: inline-block; }
+  button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button.link { border: 0; padding: 0; color: var(--accent); text-decoration: underline; }
+  button:disabled { opacity: .5; cursor: default; }
+  input, select { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px;
+                  background: var(--bg); color: var(--ink); width: 100%; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+  @media (max-width: 560px) { .cols { grid-template-columns: 1fr; } }
+  .muted { color: var(--muted); font-size: 13px; }
+  .err { color: var(--bad); }
+  .link-item { border-top: 1px solid var(--line); padding: 14px 0; }
+  .link-item:first-of-type { border-top: 0; padding-top: 0; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  ol { padding-left: 20px; margin: 8px 0; }
+  code { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; font-size: 13px; overflow-wrap: anywhere; }
+  .report { margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--bg); font-size: 14px; }
+  .report h3 { font-size: 14px; margin: 10px 0 4px; }
+  .report h3:first-child { margin-top: 0; }
+  .report ul { margin: 0; padding-left: 18px; max-height: 260px; overflow: auto; }
+  .report li { overflow-wrap: anywhere; }
+  .warn { color: var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Playlist Sync</h1>
+  <p class="sub">Keeps playlists matched between Apple Music and Spotify. Songs are only ever added, never removed.</p>
+  <div id="app"><p class="muted">Loading…</p></div>
+</main>
+<script>
+const $app = document.getElementById('app');
+let state = null, lists = null, reports = {}, busy = null;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+async function call(method, url, body) {
+  const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Request failed (' + res.status + ')');
+  return data;
+}
+
+async function refresh(withLists) {
+  state = await call('GET', '/api/state');
+  if (state.spotifyUser && (withLists || !lists)) lists = await call('GET', '/api/playlists');
+  render();
+}
+
+function setupCard() {
+  return `<div class="card">
+    <h2>Step 1 — Create your Spotify app (one time)</h2>
+    <ol>
+      <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> and choose <b>Create app</b>.</li>
+      <li>Any name and description. For <b>Redirect URI</b> enter exactly <code>${esc(state.redirectUri)}</code></li>
+      <li>Tick <b>Web API</b>, save, then copy the <b>Client ID</b> from the app's settings.</li>
+    </ol>
+    <form id="cfg" class="row">
+      <div class="grow"><input name="clientId" placeholder="Paste Client ID" autocomplete="off" required></div>
+      <button class="primary">Save</button>
+    </form>
+    <p id="cfgErr" class="err"></p>
+  </div>`;
+}
+
+function connectCard() {
+  return `<div class="card">
+    <h2>Step 2 — Connect Spotify</h2>
+    ${state.spotifyError ? `<p class="err">${esc(state.spotifyError)}</p>` : ''}
+    <a class="btn primary" href="/login">Connect Spotify</a>
+  </div>`;
+}
+
+function trackList(title, items, cls, opener) {
+  if (!items.length) return '';
+  return `<h3 class="${cls || ''}">${esc(title)} (${items.length})</h3><ul>` + items.map((t, i) =>
+    `<li>${esc(t.title)} <span class="muted">— ${esc(t.artist)}</span>${opener ? ` <button class="link" data-open="${opener}:${i}">find in Apple Music</button>` : ''}</li>`).join('') + '</ul>';
+}
+
+function reportHtml(linkId) {
+  const r = reports[linkId];
+  if (!r) return '';
+  if (r.error) return `<div class="report err">${esc(r.error)}</div>`;
+  const verb = r.dry ? 'Would add' : 'Added';
+  const nothing = !r.toSpotify.length && !r.toApple.length && !r.notOnSpotify.length && !r.notInLibrary.length;
+  return `<div class="report">
+    <h3>${r.dry ? 'Preview — nothing changed yet' : 'Sync finished'} · ${r.matched} songs already matched</h3>
+    ${nothing ? '<p class="muted">Both playlists are in sync.</p>' : ''}
+    ${trackList(verb + ' to Spotify', r.toSpotify)}
+    ${trackList(verb + ' to Apple Music', r.toApple)}
+    ${trackList('Not found on Spotify', r.notOnSpotify, 'warn')}
+    ${r.notInLibrary.length ? `<h3 class="warn">On Spotify but not in your Apple Music library (${r.notInLibrary.length})</h3>
+      <p class="muted">Apple only lets this app add songs you already have in your library. Open each one, add it to your library in Music, then sync again.</p>
+      <ul>${r.notInLibrary.map((t, i) => `<li>${esc(t.title)} <span class="muted">— ${esc(t.artist)}</span> <button class="link" data-open="${linkId}:${i}">open in Apple Music</button></li>`).join('')}</ul>` : ''}
+    ${r.errors.map((e) => `<p class="err">${esc(e)}</p>`).join('')}
+  </div>`;
+}
+
+function linksCard() {
+  const items = state.links.map((l) => {
+    const s = l.lastSummary;
+    const last = l.lastSync
+      ? `Last synced ${new Date(l.lastSync).toLocaleString()} · +${s.toSpotify} Spotify, +${s.toApple} Apple Music`
+      : 'Not synced yet';
+    const isBusy = busy === l.id;
+    return `<div class="link-item">
+      <div class="row">
+        <div class="grow">
+          <div class="name">${esc(l.appleName)} <span class="muted">(Apple Music)</span> ⇄ ${esc(l.spotifyName)} <span class="muted">(Spotify)</span></div>
+          <div class="muted">${isBusy ? 'Working… large playlists can take a minute or two.' : esc(last)}</div>
+        </div>
+        <button data-act="preview" data-id="${l.id}" ${busy ? 'disabled' : ''}>Preview</button>
+        <button class="primary" data-act="sync" data-id="${l.id}" ${busy ? 'disabled' : ''}>Sync</button>
+        <button data-act="remove" data-id="${l.id}" ${busy ? 'disabled' : ''} title="Stop syncing this pair (playlists are kept)">Unlink</button>
+      </div>
+      ${reportHtml(l.id)}
+    </div>`;
+  }).join('');
+  return `<div class="card">
+    <div class="row" style="margin-bottom:12px">
+      <h2 class="grow" style="margin:0">Linked playlists</h2>
+      ${state.links.length > 1 ? `<button data-act="syncAll" ${busy ? 'disabled' : ''}>Sync all</button>` : ''}
+    </div>
+    ${items || '<p class="muted">No links yet. Add one below.</p>'}
+  </div>`;
+}
+
+function options(list, other) {
+  return `<option value="">Choose…</option><option value="__new">＋ Create new on ${other}</option>` +
+    list.map((p) => `<option value="${esc(p.id)}" ${p.writable ? '' : 'data-ro="1"'}>${esc(p.name)}${p.count != null ? ` (${p.count})` : ''}${p.writable ? '' : ' — read-only'}</option>`).join('');
+}
+
+function addCard() {
+  if (!lists) return '';
+  return `<div class="card">
+    <h2>Link a playlist</h2>
+    ${lists.appleError ? `<p class="err">${esc(lists.appleError)}</p>` : ''}
+    ${lists.spotifyError ? `<p class="err">${esc(lists.spotifyError)}</p>` : ''}
+    <form id="add">
+      <div class="cols">
+        <div><label>Apple Music</label><select name="apple">${options(lists.apple, 'Apple Music')}</select></div>
+        <div><label>Spotify</label><select name="spotify">${options(lists.spotify, 'Spotify')}</select></div>
+      </div>
+      <div class="row">
+        <button class="primary">Link</button>
+        <button type="button" data-act="reload">Reload playlists</button>
+        <span id="addErr" class="err"></span>
+      </div>
+    </form>
+  </div>`;
+}
+
+function render() {
+  if (!state.hasClientId) return ($app.innerHTML = setupCard());
+  if (!state.spotifyUser) return ($app.innerHTML = connectCard());
+  $app.innerHTML = linksCard() + addCard() +
+    `<p class="muted">Spotify: ${esc(state.spotifyUser)} · <button class="link" data-act="disconnect">disconnect</button></p>`;
+}
+
+async function runSync(id, dry) {
+  busy = id; render();
+  try { reports[id] = await call('POST', `/api/links/${id}/sync${dry ? '?dry=1' : ''}`); }
+  catch (e) { reports[id] = { error: e.message }; }
+  busy = null;
+  await refresh(!dry);
+}
+
+document.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  if (f.id === 'cfg') {
+    try { await call('POST', '/api/config', { clientId: f.clientId.value }); await refresh(); }
+    catch (e) { document.getElementById('cfgErr').textContent = e.message; }
+  }
+  if (f.id === 'add') {
+    const err = document.getElementById('addErr');
+    const pick = (sel, list) => (sel.value && sel.value !== '__new' ? list.find((p) => p.id === sel.value) : null);
+    const a = pick(f.apple, lists.apple), s = pick(f.spotify, lists.spotify);
+    if (!f.apple.value || !f.spotify.value) return (err.textContent = 'Choose something on both sides.');
+    if (!a && !s) return (err.textContent = 'Pick an existing playlist on at least one side.');
+    try {
+      const name = (a || s).name;
+      await call('POST', '/api/links', {
+        name, appleId: a && a.id, appleName: a ? a.name : name, appleReadOnly: !!a && !a.writable, spotifyId: s && s.id, spotifyName: s ? s.name : name,
+      });
+      await refresh();
+    } catch (e) { err.textContent = e.message; }
+  }
+});
+
+document.addEventListener('click', async (ev) => {
+  const open = ev.target.closest('[data-open]');
+  if (open) {
+    const [id, i] = open.dataset.open.split(':');
+    const t = reports[id].notInLibrary[Number(i)];
+    open.disabled = true;
+    try { await call('POST', '/api/open-apple', t); open.textContent = 'opened'; }
+    catch (e) { open.textContent = 'failed'; }
+    return;
+  }
+  const b = ev.target.closest('[data-act]');
+  if (!b) return;
+  const { act, id } = b.dataset;
+  if (act === 'preview') return runSync(id, true);
+  if (act === 'sync') return runSync(id, false);
+  if (act === 'syncAll') { for (const l of state.links) await runSync(l.id, false); return; }
+  if (act === 'remove') {
+    if (!confirm('Stop syncing this pair? Both playlists stay as they are.')) return;
+    await call('DELETE', '/api/links/' + id); delete reports[id]; return refresh();
+  }
+  if (act === 'reload') return refresh(true);
+  if (act === 'disconnect') { await call('POST', '/api/disconnect'); lists = null; return refresh(); }
+});
+
+refresh().catch((e) => { $app.innerHTML = `<p class="err">${esc(e.message)}</p>`; });
+</script>
+</body>
+</html>

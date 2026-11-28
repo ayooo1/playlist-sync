@@ -1,0 +1,12 @@
+{
+  "name": "playlist-sync",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Two-way playlist sync between Apple Music (via the Music app) and Spotify",
+  "scripts": {
+    "start": "node server.js",
+    "sync": "node server.js sync",
+    "test": "node test/match.test.js"
+  },
+  "engines": { "node": ">=20" }
+}
