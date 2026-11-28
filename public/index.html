@@ -180,7 +180,7 @@ function render() {
   if (!state.hasClientId) return ($app.innerHTML = setupCard());
   if (!state.spotifyUser) return ($app.innerHTML = connectCard());
   $app.innerHTML = linksCard() + addCard() +
-    `<p class="muted">Spotify: ${esc(state.spotifyUser)} · <button class="link" data-act="disconnect">disconnect</button></p>`;
+    `<p class="muted">${state.autoSyncMinutes ? `Syncs automatically every ${state.autoSyncMinutes} min while this app is running` : 'Automatic sync is off'} · Spotify: ${esc(state.spotifyUser)} ·<button class="link" data-act="disconnect">disconnect</button></p>`;
 }
 
 async function runSync(id, dry) {

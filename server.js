@@ -1,5 +1,12 @@
 #!/usr/bin/env node
-// Playlist Sync — local web app.  `node server.js` opens the UI; `node server.js sync` syncs every link headlessly.
+// Playlist Sync — keeps linked Apple Music and Spotify playlists matched (two-way, add-only).
+//
+//   node server.js        Serve the web UI on http://127.0.0.1:8888 and, while running, sync every
+//                         linked playlist automatically (hourly by default; see autoSyncMinutes).
+//   node server.js sync   Sync every linked playlist once and exit.
+//
+// Spotify is reached through its Web API; Apple Music through the Music app on this Mac, so this
+// only runs on macOS. Environment: PORT (default 8888), NO_OPEN=1 to not open a browser on start.
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -77,6 +84,7 @@ async function route(req, res) {
       redirectUri: REDIRECT,
       spotifyUser: user,
       spotifyError: error,
+      autoSyncMinutes: autoSyncMinutes(),
       links: store.load('links', []).map(({ pairs, misses, ...l }) => l),
     });
   }
@@ -143,22 +151,42 @@ async function route(req, res) {
   send(res, 404, { error: 'Not found' });
 }
 
-async function headless() {
-  const links = store.load('links', []);
-  if (!links.length) return console.log('No linked playlists yet — run `node server.js` and link some first.');
+// Minutes between automatic syncs while the server runs; 0 turns it off (data/config.json: autoSyncMinutes).
+function autoSyncMinutes() {
+  const v = store.load('config', {}).autoSyncMinutes;
+  return Number.isFinite(v) && v >= 0 ? v : 60;
+}
+
+async function syncAll() {
   let failed = false;
-  for (const l of links) {
+  for (const l of store.load('links', [])) {
     try {
       const r = await syncLink(l.id);
-      console.log(`${l.name}: +${r.toSpotify.length} to Spotify, +${r.toApple.length} to Apple Music, ` +
+      console.log(`${new Date().toISOString()} ${l.name}: +${r.toSpotify.length} to Spotify, +${r.toApple.length} to Apple Music, ` +
         `${r.notOnSpotify.length} not on Spotify, ${r.notInLibrary.length} not in Apple library`);
       r.errors.forEach((e) => console.log('  ! ' + e));
     } catch (e) {
       failed = true;
-      console.error(`${l.name}: failed — ${e.message}`);
+      console.error(`${new Date().toISOString()} ${l.name}: failed — ${e.message}`);
     }
   }
-  process.exit(failed ? 1 : 0);
+  return !failed;
+}
+
+async function headless() {
+  if (!store.load('links', []).length) return console.log('No linked playlists yet — run `node server.js` and link some first.');
+  process.exit((await syncAll()) ? 0 : 1);
+}
+
+function scheduleAutoSync() {
+  let last = Date.now();
+  // Check once a minute rather than one long timer, so it catches up after the Mac sleeps.
+  setInterval(() => {
+    const every = autoSyncMinutes();
+    if (!every || Date.now() - last < every * 60_000) return;
+    last = Date.now();
+    if (spotify.connected()) syncAll().catch((e) => console.error('Auto-sync failed: ' + e.message));
+  }, 60_000);
 }
 
 if (process.argv[2] === 'sync') {
@@ -174,5 +202,6 @@ if (process.argv[2] === 'sync') {
   server.listen(PORT, '127.0.0.1', () => {
     console.log(`Playlist Sync running at ${ORIGIN}`);
     if (!process.env.NO_OPEN) execFile('open', [ORIGIN], () => {});
+    scheduleAutoSync();
   });
 }
